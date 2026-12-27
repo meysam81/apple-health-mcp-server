@@ -40,7 +40,7 @@ jobs:
   snapshot:
     if: github.event_name == 'pull_request'
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 240
     permissions:
       contents: read
     steps:
@@ -66,7 +66,8 @@ jobs:
           version: "v2.20.3"
           # Keyless signing needs the release job's identity; the cask and the
           # nix package are only pushed by a release.
-          args: release --clean --snapshot --skip=sign,nix
+          # Four DuckDB compiles on four cores outlast goreleaser's default hour.
+          args: release --clean --snapshot --skip=sign,nix --timeout 4h
       - name: Upload the archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -123,7 +124,7 @@ jobs:
   release:
     if: github.event_name == 'push'
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 240
     permissions:
       contents: write
       id-token: write
@@ -168,7 +169,7 @@ jobs:
           # Without the HOMEBREW_TAP_GITHUB_TOKEN secret the release still
           # ships; only the brew cask and the nix package are skipped.
           args: >-
-            release --clean
+            release --clean --timeout 4h
             ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN == '' && '--skip=homebrew,nix' || '' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
