@@ -10,8 +10,10 @@
 # master, push the matching tag.
 #
 # Both build jobs run on macOS: the darwin targets need Apple's SDK, and zig
-# cross-compiles the Linux ones from there. Only `release` holds
-# `id-token: write`; the keyless certificate names this file as the signer.
+# cross-compiles the Linux ones from there. On the Intel image, because the
+# Apple Silicon pools can leave a job queued until it is cancelled; clang
+# builds the arm64 target from either. Only `release` holds `id-token: write`;
+# the keyless certificate names this file as the signer.
 name: release-binaries
 
 on:
@@ -37,7 +39,7 @@ env:
 jobs:
   snapshot:
     if: github.event_name == 'pull_request'
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 90
     permissions:
       contents: read
@@ -65,28 +67,32 @@ jobs:
           # Keyless signing needs the release job's identity; the cask and the
           # nix package are only pushed by a release.
           args: release --clean --snapshot --skip=sign,nix
-      - name: Smoke-test the macOS archives (x86_64 through Rosetta)
-        run: |
-          for archive in .goreleaser-dist/apple-health-mcp_*_darwin_*.tar.gz; do
-            scripts/smoke.sh "$archive"
-          done
-      - name: Upload the Linux archives
+      - name: Upload the archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-archives
-          path: .goreleaser-dist/apple-health-mcp_*_linux_*.tar.gz
+          name: archives
+          path: .goreleaser-dist/apple-health-mcp_*.tar.gz
           if-no-files-found: error
           retention-days: 7
 
-  smoke-linux:
+  # Every archive runs on the platform it was built for.
+  smoke:
     needs: snapshot
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-latest
+            os: linux
             arch: amd64
           - runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
+          - runner: macos-26-intel
+            os: darwin
+            arch: amd64
+          - runner: macos-latest
+            os: darwin
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
@@ -97,15 +103,16 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Download the Linux archives
+      - name: Download the archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-archives
+          name: archives
           path: dist
       - name: Smoke-test the archive
-        run: scripts/smoke.sh dist/apple-health-mcp_*_linux_${{ matrix.arch }}.tar.gz
+        run: scripts/smoke.sh dist/apple-health-mcp_*_${{ matrix.os }}_${{ matrix.arch }}.tar.gz
       # A dynamic binary would pass on this runner and fail on NixOS or Alpine.
-      - name: Check the binary is static
+      - name: Check the Linux binary is static
+        if: matrix.os == 'linux'
         run: |
           tar -xzf dist/apple-health-mcp_*_linux_${{ matrix.arch }}.tar.gz apple-health-mcp
           if readelf --program-headers apple-health-mcp | grep -q INTERP; then
@@ -115,7 +122,7 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 90
     permissions:
       contents: write
