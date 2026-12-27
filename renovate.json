@@ -1,0 +1,17 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>meysam81/.github"],
+  "forkProcessing": "enabled",
+  "includePaths": [
+    ".github/workflows/release-binaries.yml",
+    ".github/workflows/hygiene.yml",
+    ".github/zig-requirements.txt"
+  ],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "groupSlug": "github-actions"
+    }
+  ]
+}

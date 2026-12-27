@@ -1,0 +1,14 @@
+# cargo-deny checks the RustSec advisories for what ships in the binary.
+# Used by .github/workflows/hygiene.yml: `cargo deny check advisories`.
+
+[graph]
+# Build dependencies of libduckdb-sys: its build script uses them only to
+# download a prebuilt DuckDB, which the `bundled` feature never does. They are
+# not linked into the binary.
+exclude = ["ureq", "tar"]
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0386", reason = "tokio AsyncFd constructors accept an unowned fd: unsound API, not called by this crate; gone once upstream locks tokio >= 1.51.6" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained: a notice with no fixed version; the choice of date library is upstream's" },
+]
