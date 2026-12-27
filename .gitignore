@@ -7,3 +7,6 @@ dist/
 *.mcpb
 bun.lock
 node_modules/
+
+# goreleaser output (.goreleaser.yaml)
+.goreleaser-dist/

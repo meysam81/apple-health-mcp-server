@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# Release artifacts of this fork (meysam81/apple-health-mcp-server): one archive
+# per platform, checksums.txt and its cosign bundle, a source SBOM, the brew
+# cask and the nix package. .github/workflows/release-binaries.yml runs it on a
+# vYY.MM.MICRO tag. Upstream's release.yml is disabled in the fork's Actions
+# settings: it fires on the same tags.
+version: 2
+project_name: apple-health-mcp
+
+dist: .goreleaser-dist
+
+builds:
+  # The workflow runs on a macOS runner because of these two: they link
+  # CoreFoundation (chrono's time-zone lookup), which zig cannot do from Linux
+  # without an Apple SDK. Plain cargo, the runner's own toolchain.
+  - id: darwin
+    builder: rust
+    command: build
+    flags:
+      - --release
+      - --locked
+    targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+  # Static musl through cargo-zigbuild (the builder's default command): one
+  # binary for every distro. NixOS needs it static, the nix package below
+  # copies the file as is and nothing patches an interpreter path.
+  - id: linux
+    builder: rust
+    flags:
+      - --release
+      - --locked
+    targets:
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-musl
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# syft reads Cargo.lock out of the source tarball. A cargo binary carries no
+# dependency list of its own, so an SBOM of the archives would be empty.
+source:
+  enabled: true
+  name_template: "{{ .ProjectName }}_{{ .Version }}_source"
+
+sboms:
+  - id: source
+    artifacts: source
+
+# Keyless: cosign signs checksums.txt with the workflow's OIDC identity and
+# writes one bundle (certificate, signature, transparency-log proof). Verify:
+#
+#   cosign verify-blob --bundle checksums.txt.sigstore.json \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-identity-regexp '^https://github.com/meysam81/apple-health-mcp-server/\.github/workflows/release-binaries\.yml@refs/tags/v' \
+#     checksums.txt
+#   sha256sum --ignore-missing -c checksums.txt
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - --bundle=${signature}
+      - ${artifact}
+    output: true
+
+homebrew_casks:
+  - name: apple-health-mcp
+    description: MCP server for querying Apple Health export data.
+    homepage: https://github.com/meysam81/apple-health-mcp-server
+    license: MIT
+    commit_msg_template: Brew formula update for {{ .ProjectName }} version {{ .Tag }}
+    repository:
+      name: homebrew-tap
+      owner: meysam81
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    # Homebrew quarantines unsigned binaries on macOS; without this the first
+    # run is blocked by Gatekeeper.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/apple-health-mcp"]
+          end
+    caveats: |
+      Import an Apple Health export, then start the server:
+        apple-health-mcp import --export-dir /path/to/apple_health_export
+        apple-health-mcp serve
+
+# Binary package for Nix, same model as the brew tap: goreleaser renders
+# pkgs/apple-health-mcp/default.nix (fetchurl of the release archives) into
+# meysam81/nur: `nix run github:meysam81/nur#apple-health-mcp`. Needs nix-hash
+# on PATH (install-nix-action in the workflow).
+nix:
+  - name: apple-health-mcp
+    repository:
+      owner: meysam81
+      name: nur
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: https://github.com/meysam81/apple-health-mcp-server
+    description: MCP server for querying Apple Health export data.
+    license: mit
+    commit_msg_template: Nix package update for {{ .ProjectName }} version {{ .Tag }}
+
+changelog:
+  filters:
+    exclude:
+      - '^Build\(deps\)'
+      - "^Bump "
+
+release:
+  footer: |
+    ## Install
+
+    ```sh
+    brew install meysam81/tap/apple-health-mcp        # macOS, Linux
+    nix run github:meysam81/nur#apple-health-mcp      # Nix, NixOS
+    ```
+
+    Or download the archive for your platform below. The Linux binaries are
+    static (musl) and run on any distribution.
+
+    ## Verify
+
+    ```sh
+    cosign verify-blob --bundle checksums.txt.sigstore.json \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      --certificate-identity 'https://github.com/meysam81/apple-health-mcp-server/.github/workflows/release-binaries.yml@refs/tags/{{ .Tag }}' \
+      checksums.txt
+    sha256sum --ignore-missing -c checksums.txt
+    gh attestation verify <archive> --repo meysam81/apple-health-mcp-server
+    ```

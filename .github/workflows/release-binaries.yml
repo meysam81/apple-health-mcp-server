@@ -1,0 +1,183 @@
+# Release binaries of this fork, built by goreleaser (.goreleaser.yaml).
+#
+# A pull request that touches the build gets a snapshot: the same four
+# archives, nothing published or signed, each one smoke-tested on its own
+# platform. A vYY.MM.MICRO tag publishes: archives, checksums.txt and its
+# keyless cosign bundle, a source SBOM, a build-provenance attestation, the
+# brew cask (meysam81/homebrew-tap) and the nix package (meysam81/nur).
+#
+# To cut a release: bump `version` in Cargo.toml and Cargo.lock, merge to
+# master, push the matching tag.
+#
+# Both build jobs run on macOS: the darwin targets need Apple's SDK, and zig
+# cross-compiles the Linux ones from there. Only `release` holds
+# `id-token: write`; the keyless certificate names this file as the signer.
+name: release-binaries
+
+on:
+  pull_request:
+    paths:
+      - .goreleaser.yaml
+      - .github/workflows/release-binaries.yml
+      - scripts/smoke.sh
+      - Cargo.toml
+      - Cargo.lock
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  # cargo-zigbuild from PyPI brings zig with it (the ziglang wheel).
+  CARGO_ZIGBUILD_VERSION: "0.25.1"
+  ZIGLANG_VERSION: "0.17.1"
+
+jobs:
+  snapshot:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (full history, goreleaser reads tags)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install zig and cargo-zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install \
+            "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}" "ziglang==${ZIGLANG_VERSION}"
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      # goreleaser's SBOM step runs `syft`.
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          syft-version: v1.57.2
+      - name: Build the snapshot
+        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        with:
+          version: "v2.20.3"
+          # Keyless signing needs the release job's identity; the cask and the
+          # nix package are only pushed by a release.
+          args: release --clean --snapshot --skip=sign,nix
+      - name: Smoke-test the macOS archives (x86_64 through Rosetta)
+        run: |
+          for archive in .goreleaser-dist/apple-health-mcp_*_darwin_*.tar.gz; do
+            scripts/smoke.sh "$archive"
+          done
+      - name: Upload the Linux archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-archives
+          path: .goreleaser-dist/apple-health-mcp_*_linux_*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke-linux:
+    needs: snapshot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download the Linux archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-archives
+          path: dist
+      - name: Smoke-test the archive
+        run: scripts/smoke.sh dist/apple-health-mcp_*_linux_${{ matrix.arch }}.tar.gz
+      # A dynamic binary would pass on this runner and fail on NixOS or Alpine.
+      - name: Check the binary is static
+        run: |
+          tar -xzf dist/apple-health-mcp_*_linux_${{ matrix.arch }}.tar.gz apple-health-mcp
+          if readelf --program-headers apple-health-mcp | grep -q INTERP; then
+            echo "::error::the ${{ matrix.arch }} binary asks for a dynamic loader"
+            exit 1
+          fi
+
+  release:
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout the tag (full history, goreleaser reads tags)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The binary reports the Cargo.toml version, whatever the tag says.
+      - name: Tag matches Cargo.toml version
+        run: |
+          cargo_version="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          if [ "v${cargo_version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
+            exit 1
+          fi
+      - name: Install zig and cargo-zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install \
+            "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}" "ziglang==${ZIGLANG_VERSION}"
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: v3.1.4
+      # goreleaser's SBOM step runs `syft`.
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          syft-version: v1.57.2
+      # goreleaser's nix step runs `nix-hash`.
+      - name: Install Nix
+        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - name: Build, checksum, sign and publish
+        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        with:
+          # Exact: this job signs what it builds.
+          version: "v2.20.3"
+          # Without the HOMEBREW_TAP_GITHUB_TOKEN secret the release still
+          # ships; only the brew cask and the nix package are skipped.
+          args: >-
+            release --clean
+            ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN == '' && '--skip=homebrew,nix' || '' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+      # The identity written out, not derived: a mismatch fails here.
+      - name: Verify the signed checksums
+        working-directory: .goreleaser-dist
+        run: |
+          cosign verify-blob --bundle checksums.txt.sigstore.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/meysam81/apple-health-mcp-server/.github/workflows/release-binaries.yml@refs/tags/${GITHUB_REF_NAME}" \
+            checksums.txt
+          shasum -a 256 -c checksums.txt
+      # Provenance for every file the checksums name:
+      # `gh attestation verify <file> --repo meysam81/apple-health-mcp-server`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: .goreleaser-dist/checksums.txt

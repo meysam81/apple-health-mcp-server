@@ -1,5 +1,14 @@
 # apple-health-mcp
 
+> **This is a fork** of [vpetersson/apple-health-mcp-server](https://github.com/vpetersson/apple-health-mcp-server) that publishes prebuilt, signed binaries for macOS and Linux, so nobody needs a Rust toolchain to run it:
+>
+> ```sh
+> brew install meysam81/tap/apple-health-mcp        # macOS, Linux
+> nix run github:meysam81/nur#apple-health-mcp      # Nix, NixOS
+> ```
+>
+> Or take an archive from the [releases](https://github.com/meysam81/apple-health-mcp-server/releases); each one lists how to verify its signature. The Homebrew tap and `.mcpb` bundles described under Setup are upstream's channels, not this fork's.
+
 MCP server for querying Apple Health export data. Imports your Apple Health export into a DuckDB database and exposes it through an [MCP](https://modelcontextprotocol.io/) server (Streamable HTTP or stdio), making your health data queryable by AI assistants.
 
 ## Why
