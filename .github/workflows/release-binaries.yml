@@ -145,6 +145,27 @@ jobs:
             echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
             exit 1
           fi
+      # A token that cannot write fails here, not three hours later with the
+      # release already public. An unreferenced blob needs contents:write and
+      # leaves nothing visible.
+      - name: Tap token can write to the tap and the NUR
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "no HOMEBREW_TAP_GITHUB_TOKEN: the brew cask and the nix package are skipped"
+            exit 0
+          fi
+          for repo in meysam81/homebrew-tap meysam81/nur; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -d '{"content":"preflight","encoding":"utf-8"}' \
+              "https://api.github.com/repos/${repo}/git/blobs")"
+            if [ "$code" != 201 ]; then
+              echo "::error::HOMEBREW_TAP_GITHUB_TOKEN cannot write to ${repo} (HTTP ${code})"
+              exit 1
+            fi
+          done
       - name: Install zig and cargo-zigbuild
         run: |
           python3 -m venv "$RUNNER_TEMP/zig"
