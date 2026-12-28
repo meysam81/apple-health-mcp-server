@@ -21,6 +21,7 @@ on:
     paths:
       - .goreleaser.yaml
       - .github/workflows/release-binaries.yml
+      - .github/zig-requirements.txt
       - scripts/smoke.sh
       - Cargo.toml
       - Cargo.lock
